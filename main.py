@@ -118,7 +118,9 @@ def api(request: Request, url: str = Query(...), key: str = Query("")):
         with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True}) as ydl:
             info = pick_entry(ydl.extract_info(url, download=False))
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e)[:300])
+        # 200 + success:false so the bot can read and log the real reason
+        msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e))[:400]
+        return {"success": False, "error": msg}
 
     ext = (info.get("ext") or "").lower()
 
