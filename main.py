@@ -19,14 +19,32 @@ API_KEY = os.getenv("API_KEY", "")                      # secret shared with the
 PUBLIC_URL = (os.getenv("PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
 MAX_MB = int(os.getenv("MAX_MB", "50"))                 # prefer files under this size
 MAX_PARALLEL = int(os.getenv("MAX_PARALLEL", "2"))      # simultaneous downloads (free tier = low RAM)
+YT_PROXY = os.getenv("YT_PROXY", "")                    # e.g. http://user:pass@host:port (residential proxy)
 
 # Optional: paste a Netscape cookies.txt into the YTDLP_COOKIES env var
 # (helps with YouTube / Instagram / Facebook blocks on datacenter IPs).
-COOKIE_FILE = None
-if os.getenv("YTDLP_COOKIES"):
-    COOKIE_FILE = os.path.join(tempfile.gettempdir(), "cookies.txt")
-    with open(COOKIE_FILE, "w", encoding="utf-8") as f:
-        f.write(os.getenv("YTDLP_COOKIES"))
+def build_cookie_file(raw: str):
+    """Accepts either a Netscape cookies.txt or a raw 'Cookie: a=1; b=2' header string."""
+    raw = raw.strip()
+    if raw.lower().startswith("cookie:"):
+        raw = raw[7:].strip()
+    path = os.path.join(tempfile.gettempdir(), "cookies.txt")
+    if "\t" in raw or raw.startswith("# Netscape"):
+        content = raw + "\n"
+    else:
+        lines = ["# Netscape HTTP Cookie File"]
+        for part in raw.split(";"):
+            if "=" not in part:
+                continue
+            name, value = part.strip().split("=", 1)
+            lines.append("\t".join([".youtube.com", "TRUE", "/", "TRUE", "2147483647", name, value]))
+        content = "\n".join(lines) + "\n"
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return path
+
+
+COOKIE_FILE = build_cookie_file(os.getenv("YTDLP_COOKIES")) if os.getenv("YTDLP_COOKIES") else None
 
 ALLOWED_DOMAINS = [
     "youtube.com", "youtu.be", "youtube-nocookie.com",
@@ -66,7 +84,7 @@ def clean_name(name: str) -> str:
     return re.sub(r"[^\w.-]", "_", name or "video")[:100]
 
 
-def base_opts():
+def base_opts(url=""):
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -76,6 +94,10 @@ def base_opts():
     }
     if COOKIE_FILE:
         opts["cookiefile"] = COOKIE_FILE
+    # Optional residential/mobile proxy, used only for YouTube (saves proxy bandwidth)
+    host = (urlparse(url).hostname or "").lower()
+    if YT_PROXY and (host.endswith("youtube.com") or host.endswith("youtu.be")):
+        opts["proxy"] = YT_PROXY
     return opts
 
 
@@ -115,7 +137,7 @@ def api(request: Request, url: str = Query(...), key: str = Query("")):
     validate_url(url)
 
     try:
-        with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True}) as ydl:
+        with yt_dlp.YoutubeDL({**base_opts(url), "skip_download": True}) as ydl:
             info = pick_entry(ydl.extract_info(url, download=False))
     except Exception as e:
         # 200 + success:false so the bot can read and log the real reason
@@ -150,7 +172,7 @@ def video_info(url: str = Query(...), key: str = Query("")):
     validate_url(url)
 
     try:
-        with yt_dlp.YoutubeDL({**base_opts(), "skip_download": True}) as ydl:
+        with yt_dlp.YoutubeDL({**base_opts(url), "skip_download": True}) as ydl:
             data = pick_entry(ydl.extract_info(url, download=False))
 
         formats = [
@@ -188,7 +210,7 @@ def download_video(url: str = Query(...), key: str = Query("")):
     temp_dir = tempfile.mkdtemp(prefix="ytdlp_")
 
     options = {
-        **base_opts(),
+        **base_opts(url),
         # single-file formats only (no ffmpeg needed on Render's default image)
         "format": f"best[ext=mp4][filesize<{MAX_MB}M]/best[ext=mp4]/best[filesize<{MAX_MB}M]/best",
         "outtmpl": os.path.join(temp_dir, "video.%(ext)s"),
